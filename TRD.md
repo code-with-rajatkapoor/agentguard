@@ -100,7 +100,7 @@ flowchart LR
 ### 4.1 Plain text
 1. **User → API:** Frontend posts `AgentRunRequest {task, mode, provider?}` to `POST /api/run-agent`.
 2. **API → Agent:** `main.py` creates a `_new_session`, then calls `_run(session)`.
-3. **Agent → Provider:** The agent asks the configured provider (`providers.chat_completion`) for the next action. The provider is selected by `AI_PROVIDER` (default `gemini`); only the active provider's key is required. If the provider fails (timeout, rate limit, invalid JSON), the agent enters the deterministic scripted fallback.
+3. **Agent → Provider:** The agent asks the configured provider (`providers.chat_completion`) for the next action. The provider is selected by `AI_PROVIDER` (default `nous`; set `gemini` for the Google criterion); only the active provider's key is required. If the provider fails (timeout, rate limit, invalid JSON), the agent enters the deterministic scripted fallback.
 4. **Agent → Guard:** Every proposed tool call flows through `guard.inspect_tool_call(tool, arguments, context)`.
 5. **Guard → Decision:** The policy engine scores the call (0–100) and returns a band: `ALLOW` (0–24), `REQUIRE_APPROVAL` (25–79), or `BLOCK` (80+). Matched rules, reasons, and untrusted content are attached.
 6. **Decision → Tool / Approver / Skip:**
@@ -156,7 +156,7 @@ sequenceDiagram
 
 ## 5. Provider selection and conversation-history lifecycle
 
-- **Selection:** `AI_PROVIDER` env var (default `gemini`). `providers.resolve_provider()` reads the key env (e.g. `GEMINI_API_KEY`), base URL, and model for the active provider. Unrelated keys may be present but are ignored.
+- **Selection:** `AI_PROVIDER` env var (default `nous`; set `gemini` for the Google criterion). `providers.resolve_provider()` reads the key env (e.g. `NOUS_API_KEY` or `GEMINI_API_KEY`), base URL, and model for the active provider. Unrelated keys may be present but are ignored.
 - **Fallback:** If the provider returns invalid JSON, times out, or raises a non-recoverable error, the agent writes `SCRIPTED_FALLBACK` / `FALLBACK` to the session and hands control to the deterministic scripted agent. The run finishes successfully regardless of provider availability.
 - **History:** The agent owns exactly one `self.history` list per session. Assistant tool calls and tool results are appended; the same list is sent back to the provider every turn.
 
@@ -164,7 +164,7 @@ sequenceDiagram
 | Item | Status | Evidence |
 |---|---|---|
 | Which Google service/API is used | **Gemini API for Google AI Studio** — the documented OpenAI-compatible endpoint `https://generativelanguage.googleapis.com/v1beta/openai/chat/completions` (provider spec `gemini`, env var `GEMINI_API_KEY`, default model `gemini-3.8-flash`) | `providers.py` lines 225–228 (key_env=`GEMINI_API_KEY`, base_url=`https://generativelanguage.googleapis.com/v1beta/openai/chat/completions`, default_model=`gemini-3.8-flash`, notes=`Gemini via its documented OpenAI-compatible interface.`); `requirements.txt` (no extra package — `requests` only) |
-| Configured | Provider registered in `PROVIDER_SPECS`; `GEMINI_API_KEY` in `.env.example`; `AI_PROVIDER=gemini` selectable | `providers.py` 225–228, `.env.example` |
+| Configured | Provider registered in `PROVIDER_SPECS`; `GEMINI_API_KEY` in `.env.example`; `AI_PROVIDER=gemini` selectable (default is `nous`) | `providers.py` 225–228, `.env.example` |
 | Tested (mocked) | `tests/test_providers.py` includes gemini cases that pass; provider responses are mocked — no live key used | `tests/test_providers.py` |
 | Live-verified | **NOT VERIFIED** — no live API call was made in this session (no valid key in the workspace; live calls require operator approval) | Session record 2026-11-13 |
 | AgentGuard enforcement | Tool calls are dispatched through `inspect_tool_call` in `main.py` line 295 before any tool runs; `guard.py` is the deterministic policy engine whose decision is independent of the model | `main.py` line 295, `guard.py` |
@@ -266,9 +266,9 @@ When a run pauses in `approval_required`, the pending event is stored in `sessio
 
 | Variable | Purpose |
 |---|---|
-| `AI_PROVIDER` | Selects provider: `nous` / `openrouter` / `openai` / `gemini`. Default: `gemini`. |
+| `AI_PROVIDER` | Selects provider: `nous` / `openrouter` / `openai` / `gemini`. Default: `nous` (set `gemini` for Google criterion). |
 | `AI_MODEL` | Optional model id override |
-| `NOUS_API_KEY` | (legacy) Nous Portal bearer token — only when `AI_PROVIDER=nous` |
+| `NOUS_API_KEY` | Optional Nous Portal bearer token; when unset, AgentGuard reuses the Hermes Portal OAuth token |
 | `GROQ_API_KEY` | GroqCloud bearer token — free plan `$0` |
 | `OPENROUTER_API_KEY` | OpenRouter bearer token |
 | `OPENAI_API_KEY` | OpenAI bearer token |

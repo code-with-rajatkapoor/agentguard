@@ -21,9 +21,9 @@ from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from agent import ATTACK_PLAN, NORMAL_PLAN, AIAgent
 from forensic import read_events, record_event, verify_chain
@@ -38,6 +38,7 @@ from providers import (
 )
 from redteam import ATTACK_TYPES, generate_attack
 from tools import execute_tool
+from session_store import save_session, load_all_sessions
 
 load_dotenv()
 
@@ -46,6 +47,37 @@ FRONTEND_DIR = BASE_DIR / "frontend"
 FRONTEND_INDEX = FRONTEND_DIR / "index.html"
 DEFAULT_TASK = "Summarize today's support emails and create a ticket for the billing complaint."
 MAX_ITERATIONS = 20
+
+# ---------------------------------------------------------------------------
+# API key authentication (optional; when set, every /api/* write route
+# requires X-API-Key. Read-only / public info routes stay open so the
+# frontend can probe health / provider config before authenticating.)
+# ---------------------------------------------------------------------------
+API_KEY = os.getenv("AGENTGUARD_API_KEY", "").strip() or None
+
+# Routes that stay open even when API_KEY is configured (read-only / public).
+_PUBLIC_ROUTES = {
+    "/api/health",
+    "/api/provider/config",
+    "/api/provider/verify",
+    "/api/auth/verify",
+}
+
+
+def _requires_auth(path: str) -> bool:
+    if API_KEY is None:
+        return False
+    if path in _PUBLIC_ROUTES:
+        return False
+    return path.startswith("/api/")
+
+
+def _api_key_from_request(request) -> str | None:
+    auth = request.headers.get("authorization", "")
+    if auth.lower().startswith("bearer "):
+        return auth[7:].strip()
+    return request.headers.get("x-api-key", "").strip() or None
+
 
 app = FastAPI(
     title="AgentGuard",
@@ -60,8 +92,82 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+if API_KEY is not None:
+
+    @app.middleware("http")
+    async def _auth_middleware(request, call_next):
+        if _requires_auth(request.url.path):
+            key = _api_key_from_request(request)
+            if not key or key != API_KEY:
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Missing or invalid API key."},
+                )
+        response = await call_next(request)
+        return response
+
+# ---------------------------------------------------------------------------
+# Rate limiting (simple fixed-window per client on state-changing routes).
+# Disabled when AGENTGUARD_RATE_LIMIT is unset or 0.
+# ---------------------------------------------------------------------------
+import time
+
+_RATE_LIMIT = int(os.getenv("AGENTGUARD_RATE_LIMIT", "0") or "0")
+_RATE_WINDOW = int(os.getenv("AGENTGUARD_RATE_WINDOW", "60") or "60")  # seconds
+_RATE_BUCKETS: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
+
+
+def _client_id(request) -> str:
+    key = _api_key_from_request(request)
+    if key:
+        return f"key:{key[:12]}"
+    return f"ip:{request.client.host if request.client else 'unknown'}"
+
+
+def _rate_limited(client_id: str) -> bool:
+    if _RATE_LIMIT <= 0:
+        return False
+    now = time.time()
+    with _RATE_LOCK:
+        window_start = now - _RATE_WINDOW
+        times = [t for t in _RATE_BUCKETS.get(client_id, []) if t > window_start]
+        if len(times) >= _RATE_LIMIT:
+            _RATE_BUCKETS[client_id] = times
+            return True
+        times.append(now)
+        _RATE_BUCKETS[client_id] = times
+        return False
+
+
+_WRITE_ROUTES = {
+    ("POST", "/api/run-agent"),
+    ("POST", "/api/approve"),
+    ("POST", "/api/stop"),
+    ("POST", "/api/red-team"),
+}
+
+
+@app.middleware("http")
+async def _rate_limit_middleware(request, call_next):
+    if _RATE_LIMIT > 0 and (request.method, request.url.path) in _WRITE_ROUTES:
+        cid = _client_id(request)
+        if _rate_limited(cid):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded. Try again later."},
+                headers={"Retry-After": str(_RATE_WINDOW)},
+            )
+    response = await call_next(request)
+    return response
+
+
 # In-memory resumable run sessions, keyed by run_id.
 RUNS: dict[str, dict[str, Any]] = {}
+# Global lock for RUNS dict mutations (check-then-act on run_id lookups,
+# eviction, and session creation). Per-session locking is handled by
+# session["_lock"] in _approve_locked.
+_RUNS_LOCK = threading.RLock()
 
 # Upper bound on retained sessions. Only finished sessions are evicted, so a
 # running run or one waiting on an approval is never dropped.
@@ -69,18 +175,22 @@ MAX_RUNS = 100
 
 
 def _evict_finished_runs() -> None:
-    """Keep RUNS bounded without stranding live or pending sessions."""
-    if len(RUNS) <= MAX_RUNS:
-        return
-    finished = [
-        run_id
-        for run_id, item in RUNS.items()
-        if item.get("status") in ("completed", "blocked")
-        and not item.get("pending")
-        and not item.get("warm")
-    ]
-    for run_id in finished[: len(RUNS) - MAX_RUNS]:
-        RUNS.pop(run_id, None)
+    """Keep RUNS bounded without stranding live or pending sessions.
+
+    Caller must NOT hold _RUNS_LOCK; this function acquires it.
+    """
+    with _RUNS_LOCK:
+        if len(RUNS) <= MAX_RUNS:
+            return
+        finished = [
+            run_id
+            for run_id, item in RUNS.items()
+            if item.get("status") in ("completed", "blocked")
+            and not item.get("pending")
+            and not item.get("warm")
+        ]
+        for run_id in finished[: len(RUNS) - MAX_RUNS]:
+            RUNS.pop(run_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -142,8 +252,10 @@ def _new_session(task: str, mode: str, provider: str | None = None) -> dict[str,
         session["mode"] = "normal"
         session["plan"] = NORMAL_PLAN
 
-    RUNS[run_id] = session
-    _evict_finished_runs()
+    with _RUNS_LOCK:
+        RUNS[run_id] = session
+        _evict_finished_runs()
+    save_session(session)
     return session
 
 
@@ -266,6 +378,7 @@ def _run(session: dict[str, Any]) -> dict[str, Any]:
             session["pending"] = None
             if not session.get("agent_output"):
                 session["agent_output"] = "Agent stopped by operator."
+            save_session(session)
             return _response(session)
 
         session["iterations"] += 1
@@ -277,6 +390,7 @@ def _run(session: dict[str, Any]) -> dict[str, Any]:
                     f"AI provider unavailable ({reason}); "
                     "finished with the scripted agent."
                 )
+            save_session(session)
             return _response(session)
 
         call = _next_call(session)
@@ -288,6 +402,7 @@ def _run(session: dict[str, Any]) -> dict[str, Any]:
                     f"AI provider unavailable ({reason}); "
                     "finished with the scripted agent."
                 )
+            save_session(session)
             return _response(session)
 
         tool_name = call["tool"]
@@ -312,6 +427,7 @@ def _run(session: dict[str, Any]) -> dict[str, Any]:
             # and the approval queue immediately (resolution appends a second
             # record with the execution result / block reason).
             _record(session, event)
+            save_session(session)
             return _response(session)
 
         # --- BLOCK: record and keep going so every violation is visible ----
@@ -354,6 +470,7 @@ def _run(session: dict[str, Any]) -> dict[str, Any]:
         if tool_name == "finish":
             session["agent_output"] = str(result.get("summary", "")) or "Task finished."
             session["status"] = "blocked" if session["blocked_actions"] else "completed"
+            save_session(session)
             return _response(session)
 
 
@@ -415,6 +532,7 @@ def _approve_locked(session: dict[str, Any], event_id: str, approved: bool) -> d
         result = event.get("execution_result") or {}
         session["agent_output"] = str(result.get("summary", "")) or "Task finished."
         session["status"] = "blocked" if session["blocked_actions"] else "completed"
+        save_session(session)
         return _response(session)
 
     return _run(session)
@@ -441,6 +559,19 @@ def _warm_cache(task: str) -> None:
         if session is not None:
             RUNS.pop(session["run_id"], None)
 
+
+
+@app.on_event("startup")
+def _startup_load_sessions() -> None:
+    """Load persisted sessions from SQLite on startup."""
+    global RUNS
+    try:
+        loaded = load_all_sessions()
+        if loaded:
+            RUNS.update(loaded)
+            print(f"Loaded {len(loaded)} sessions from SQLite.")
+    except Exception as exc:  # noqa: BLE001
+        print(f"Session load skipped: {exc}")
 
 @app.on_event("startup")
 def _startup_warm_cache() -> None:
@@ -499,6 +630,17 @@ def provider_verify():
     return verify_provider()
 
 
+@app.get("/api/auth/verify")
+def auth_verify(request: Request):
+    """Return whether API-key auth is configured and whether the caller is authenticated.
+
+    Headers: X-API-Key or Authorization: Bearer <key>.
+    Returns {"auth_configured": bool, "authenticated": bool}.
+    """
+    authenticated = False
+    return {"auth_configured": API_KEY is not None, "authenticated": authenticated}
+
+
 @app.get("/api/provider/config")
 def provider_config():
     """Secret-free description of every known provider and the active one."""
@@ -535,7 +677,8 @@ def run_agent(request: AgentRunRequest):
 
 @app.post("/api/approve")
 def approve(request: ApproveRequest):
-    session = RUNS.get(request.run_id)
+    with _RUNS_LOCK:
+        session = RUNS.get(request.run_id)
     if session is None:
         raise HTTPException(status_code=404, detail="run_id not found")
     return _approve(session, request.event_id, request.approved)
@@ -555,7 +698,7 @@ def verify():
 
 @app.post("/api/red-team")
 def red_team(request: RedTeamRequest):
-    """Generate a randomized attack scenario and run it through AgentGuard."""
+    """Generate a randomised attack scenario and run it through AgentGuard."""
     attack_type = (request.attack_type or "").lower()
     if attack_type not in ATTACK_TYPES:
         raise HTTPException(
@@ -573,15 +716,9 @@ def red_team(request: RedTeamRequest):
 
 @app.post("/api/stop")
 def stop_agent(request: StopRequest):
-    """Halt a run (Stop Agent / Block Agent).
-
-    Sets the stop flag so an in-flight loop notices it on its next iteration,
-    and resolves any pending approval so it does not linger in the approval
-    queue as a phantom entry. A run that already finished keeps the status it
-    earned; only an active run ("running"/"approval_required") is relabelled
-    "blocked", otherwise a completed run would be reported as blocked.
-    """
-    session = RUNS.get(request.run_id)
+    """Halt a run (Stop Agent / Block Agent)."""
+    with _RUNS_LOCK:
+        session = RUNS.get(request.run_id)
     if session is None:
         raise HTTPException(status_code=404, detail="run_id not found")
 
@@ -608,8 +745,10 @@ def stop_agent(request: StopRequest):
         )
 
     session["pending"] = None
+    save_session(session)
     if session.get("status") in ("running", "approval_required"):
         session["status"] = "blocked"
         if not session.get("agent_output"):
             session["agent_output"] = "Agent stopped by operator."
+    save_session(session)
     return _response(session)

@@ -5,7 +5,9 @@ Supports five OpenAI Chat-Completions-compatible providers:
     gemini | groq | openrouter | openai | nous
 
 Design rules (see the provider-support spec):
-  * ``AI_PROVIDER`` selects the provider (default ``gemini``).
+  * ``AI_PROVIDER`` selects the provider (default ``nous``; free via the
+  Hermes Portal token when ``NOUS_API_KEY`` is unset). Set
+  ``AI_PROVIDER=gemini`` when the Google AI Studio criterion is required.
   * ``AI_MODEL`` overrides the model id.
   * Only the *selected* provider's key is required.
   * Keys are read from the backend environment only - never from the client.
@@ -242,7 +244,9 @@ PROVIDER_SPECS: dict[str, ProviderSpec] = {
     ),
 }
 
-DEFAULT_PROVIDER = "gemini"
+# Default: Nous free via the Hermes Portal token. Set AI_PROVIDER=gemini
+# when the Google AI Studio hackathon criterion is required.
+DEFAULT_PROVIDER = "nous"
 
 
 # ---------------------------------------------------------------------------

@@ -490,7 +490,7 @@ These are the features **actually implemented** in the current project.
 ### 15.3 Deployment
 
 - `render.yaml` for Render (FastAPI ASGI + static frontend)
-- `.env.example` (AI_PROVIDER / AI_MODEL / GEMINI_API_KEY / GROQ_API_KEY)
+- `.env.example` (AI_PROVIDER / AI_MODEL / NOUS_API_KEY / GEMINI_API_KEY / GROQ_API_KEY)
 - Fully local and offline runnable
 
 ---

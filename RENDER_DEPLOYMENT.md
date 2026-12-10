@@ -44,7 +44,7 @@
 
    | Variable | Purpose | Required? |
    |---|---|---|
-   | `AI_PROVIDER` | `gemini` / `groq` / `openrouter` / `openai` / `nous` | Yes (default `gemini`) |
+   | `AI_PROVIDER` | `gemini` / `groq` / `openrouter` / `openai` / `nous` | Yes (default `gemini` on Render; local default `nous`) |
    | `AI_MODEL` | Model id | No (default `gemini-3.8-flash` for gemini) |
    | `GEMINI_API_KEY` | Gemini bearer token | If `gemini` |
    | `GROQ_API_KEY` | Groq bearer token | If `groq` |

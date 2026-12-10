@@ -152,7 +152,7 @@ Copy-Item .env.example .env
 
 ---
 
-## Configure `.env` for Gemini (or another supported provider)
+## Configure `.env` for a provider (Nous is the free default)
 
 The `ai` mode talks to the OpenAI-compatible endpoint of the configured provider.
 
@@ -161,13 +161,14 @@ The `ai` mode talks to the OpenAI-compatible endpoint of the configured provider
    - **Groq**: https://console.groq.com/keys (free plan, $0)
    - **OpenRouter**: https://openrouter.ai/keys (free tier; check provider limits)
    - **OpenAI**: https://platform.openai.com/api-keys (paid; free-trial credits)
-   - **Nous Portal**: https://portal.nousresearch.com (legacy fallback only, `AI_PROVIDER=nous`)
+   - **Nous Portal**: https://portal.nousresearch.com (free default; uses the Hermes OAuth token when `NOUS_API_KEY` is unset)
 
 2. Edit `.env` (backend-only — values never reach the browser):
 
 ```bash
-AI_PROVIDER=gemini                    # gemini | groq | openrouter | openai | nous
-AI_MODEL=gemini-3.8-flash             # default model for the selected provider
+AI_PROVIDER=nous                    # nous (free default) | gemini | groq | openrouter | openai
+NOUS_MODEL=meituan/longcat-2.5:free  # default model for Nous
+AI_MODEL=                           # optional override
 GEMINI_API_KEY=*** Gemini key ***
 GROQ_API_KEY=*** Groq key ***
 OPENROUTER_API_KEY=*** OpenRouter key ...
@@ -176,13 +177,13 @@ OPENAI_API_KEY=*** OpenAI key ...
 
 | Variable | Meaning |
 | --- | --- |
-| `AI_PROVIDER` | Provider selection (default: `gemini`) |
-| `AI_MODEL` | Model id override (default `gemini-3.8-flash` for gemini) |
+| `AI_PROVIDER` | Provider selection (default: `nous`; free via Hermes token, no API key needed) |
+| `AI_MODEL` | Model id override (default `meituan/longcat-2.5:free` for nous; `gemini-3.8-flash` for gemini) |
 | `GEMINI_API_KEY` | Gemini bearer token — Google AI Studio free tier `$0`; counts for the Google-environment criterion (TRD.md §5.1) |
 | `GROQ_API_KEY` | GroqCloud bearer token — free plan `$0` |
 | `OPENROUTER_API_KEY` | OpenRouter bearer token |
 | `OPENAI_API_KEY` | OpenAI bearer token |
-| `NOUS_API_KEY` | (legacy) Nous Portal bearer token — only when `AI_PROVIDER=nous` |
+| `NOUS_API_KEY` | Optional Nous Portal bearer token; when unset, AgentGuard reuses the Hermes Portal OAuth token |
 
 **Offline behaviour:** if the selected provider's key is missing/placeholder or the provider call fails (auth, timeout, rate limit), AgentGuard automatically falls back to the deterministic scripted normal agent and marks the run with `fallback: true` / `run_mode: SCRIPTED_FALLBACK`. The demo therefore always works.
 
