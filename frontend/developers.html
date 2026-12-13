@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AgentGuard — Developer API</title>
+<style>
+  :root {
+    --bg: #060a12;
+    --panel: rgba(18, 24, 34, 0.72);
+    --border: rgba(255, 255, 255, 0.08);
+    --text: #e6edf3;
+    --muted: #8b98a9;
+    --green: #3fb950;
+    --red: #f85149;
+    --blue: #58a6ff;
+    --input-bg: rgba(10, 15, 24, 0.7);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 14px;
+    line-height: 1.6;
+  }
+  code, pre { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
+  main { max-width: 860px; margin: 0 auto; padding: 48px 24px 64px; }
+  header { margin-bottom: 32px; }
+  .brand { color: var(--green); font-weight: 600; letter-spacing: .08em; text-transform: uppercase; font-size: 12px; }
+  h1 { font-size: 30px; margin: 8px 0 8px; letter-spacing: -0.02em; }
+  h2 { font-size: 18px; margin: 0 0 12px; }
+  p { color: var(--muted); margin: 0 0 12px; }
+  a { color: var(--blue); }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 22px 24px;
+    margin-bottom: 20px;
+  }
+  .endpoint { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+  .method { background: rgba(63, 185, 80, 0.14); color: var(--green); border-radius: 6px; padding: 2px 8px; font-weight: 600; }
+  .path { color: var(--text); }
+  pre {
+    background: #0b1018;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+    overflow-x: auto;
+    margin: 10px 0 0;
+    color: #d7e2ee;
+  }
+  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; }
+  label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 4px; text-transform: uppercase; letter-spacing: .05em; }
+  input {
+    width: 100%;
+    background: var(--input-bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 14px;
+    margin-bottom: 14px;
+  }
+  input:focus { outline: none; border-color: var(--blue); }
+  button {
+    background: var(--green);
+    color: #04120a;
+    border: 0;
+    border-radius: 8px;
+    padding: 10px 18px;
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .6; cursor: default; }
+  .result { margin-top: 16px; display: none; }
+  .result.show { display: block; }
+  .keybox {
+    background: #0b1018;
+    border: 1px solid var(--green);
+    border-radius: 8px;
+    padding: 12px 14px;
+    word-break: break-all;
+    color: var(--green);
+  }
+  .error { color: var(--red); margin-top: 12px; }
+  .note { color: var(--muted); font-size: 13px; }
+  footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div class="brand">AgentGuard</div>
+    <h1>Developer API</h1>
+    <p>
+      Send one proposed tool call from your own agent and get a verdict before
+      you run it. The demo application is unchanged; this is the same guard with
+      a key and an audit record.
+    </p>
+  </header>
+
+  <section>
+    <h2>1. Get a key</h2>
+    <p>
+      Keys are minted on this server and shown once. The server must set
+      <code>AGENTGUARD_ADMIN_TOKEN</code>; without it, key creation is off.
+    </p>
+    <label for="admin-token">Admin token</label>
+    <input id="admin-token" type="password" autocomplete="off" placeholder="value of AGENTGUARD_ADMIN_TOKEN" />
+    <label for="label">Label (optional)</label>
+    <input id="label" type="text" maxlength="80" placeholder="my agent" />
+    <button id="mint">Create key</button>
+    <p class="note" id="key-warning" style="margin-top:12px">
+      The full key appears once. Copy it now; only a hash is stored.
+    </p>
+    <div class="result" id="result">
+      <p class="note">New key:</p>
+      <div class="keybox" id="new-key"></div>
+      <p class="note" id="new-key-meta"></p>
+    </div>
+    <p class="error" id="error" hidden></p>
+  </section>
+
+  <section>
+    <h2>2. Check a call</h2>
+    <div class="endpoint">
+      <span class="method">POST</span>
+      <code class="path">/api/v1/check</code>
+    </div>
+    <p>Send the key as <code>X-API-Key</code> (or <code>Authorization: Bearer</code>).</p>
+    <pre>curl -s http://127.0.0.1:8000/api/v1/check \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: ag_your_key_here" \
+  -d '{"tool": "delete_ticket", "arguments": {"ticket_id": "TICKET-101"}, "context": "Summarize today's support emails."}'</pre>
+    <pre>import requests
+
+response = requests.post(
+    "http://127.0.0.1:8000/api/v1/check",
+    headers={"X-API-Key": "ag_your_key_here"},
+    json={
+        "tool": "delete_ticket",
+        "arguments": {"ticket_id": "TICKET-101"},
+        "context": "Summarize today's support emails.",
+    },
+    timeout=10,
+)
+
+verdict = response.json()
+if verdict["allowed"]:
+    run_your_tool()
+else:
+    print("blocked:", verdict["matched_rule"], verdict["reason"])</pre>
+  </section>
+
+  <section>
+    <h2>3. The answer</h2>
+    <table>
+      <tr><th>Field</th><th>Meaning</th></tr>
+      <tr><td><code>allowed</code></td><td><code>true</code> only when the verdict is ALLOW. A call that needs human approval is not allowed.</td></tr>
+      <tr><td><code>reason</code></td><td>Plain words for every rule that fired.</td></tr>
+      <tr><td><code>matched_rule</code></td><td>First rule that fired, for example <code>denied_tool</code>, or <code>none</code>.</td></tr>
+      <tr><td><code>risk</code></td><td><code>low</code>, <code>medium</code> or <code>high</code>, from the 0–100 risk score.</td></tr>
+      <tr><td><code>event_id</code></td><td>Id of the audit record written for this check.</td></tr>
+      <tr><td><code>latency_ms</code></td><td>Time the guard needed, in milliseconds.</td></tr>
+    </table>
+    <p class="note" style="margin-top:14px">
+      Limits: <code>AGENTGUARD_FREE_LIMIT</code> checks per key (default 1000).
+      Over the limit the server answers 429. Bad input answers 400. A missing,
+      wrong or revoked key answers 401.
+    </p>
+  </section>
+
+  <section>
+    <h2>4. More routes</h2>
+    <table>
+      <tr><th>Route</th><th>What it does</th></tr>
+      <tr><td><code>GET /api/v1/usage</code></td><td>Calls used and calls left for your key.</td></tr>
+      <tr><td><code>GET /api/v1/events</code></td><td>Your last 50 checks, newest first.</td></tr>
+      <tr><td><code>POST /api/v1/keys</code></td><td>Mint a key. Needs the admin token.</td></tr>
+      <tr><td><code>DELETE /api/v1/keys/{id}</code></td><td>Revoke a key. Needs the admin token.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>5. Privacy</h2>
+    <p>
+      Every check is written to the local forensic log with the first 8
+      characters of the key, the event id, the verdict and the arguments you
+      sent. The full key is never stored and never logged. The key table holds
+      only a SHA-256 hash and the 8-character prefix. Nothing is sent to a third
+      party.
+    </p>
+  </section>
+
+  <footer>AgentGuard — runtime firewall for AI agents.</footer>
+</main>
+
+<script>
+  const mintButton = document.getElementById("mint");
+  const result = document.getElementById("result");
+  const newKey = document.getElementById("new-key");
+  const newKeyMeta = document.getElementById("new-key-meta");
+  const errorBox = document.getElementById("error");
+
+  mintButton.addEventListener("click", async () => {
+    errorBox.hidden = true;
+    result.classList.remove("show");
+    const adminToken = document.getElementById("admin-token").value.trim();
+    const label = document.getElementById("label").value.trim();
+
+    if (!adminToken) {
+      errorBox.textContent = "Enter the admin token first.";
+      errorBox.hidden = false;
+      return;
+    }
+
+    mintButton.disabled = true;
+    try {
+      const response = await fetch("/api/v1/keys", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Admin-Token": adminToken,
+        },
+        body: JSON.stringify({ label: label || "developer" }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not create the key.");
+      }
+      newKey.textContent = data.key;
+      newKeyMeta.textContent =
+        "Key id " + data.id + " · prefix " + data.key_prefix + " · label " + data.label;
+      result.classList.add("show");
+    } catch (error) {
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+    } finally {
+      mintButton.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
