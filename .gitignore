@@ -7,6 +7,9 @@ __pycache__/
 # Runtime data (never commit)
 logs/
 .env
+# API key database (runtime)
+*.db
+*.db-journal
 
 # Vercel
 .vercel/

@@ -7,6 +7,15 @@ FastAPI + CORS. Serves the dashboard at `/` and exposes:
     GET  /api/forensics   -> every forensic event on disk
     GET  /api/health      -> status + configured model
 
+Developer API (see developer_api.py):
+
+    POST   /api/v1/check        -> inspect one tool call from an outside agent
+    POST   /api/v1/keys         -> mint a key (admin secret required)
+    DELETE /api/v1/keys/{id}    -> revoke a key (admin secret required)
+    GET    /api/v1/usage        -> the caller's own counts and limit
+    GET    /api/v1/events       -> the caller's own audit records
+    GET    /developers          -> developer page
+
 Runs are resumable: when the guard returns REQUIRE_APPROVAL the run pauses,
 its session is kept in memory, and POST /api/approve continues it.
 """
@@ -26,6 +35,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 
 from agent import ATTACK_PLAN, NORMAL_PLAN, AIAgent
+from developer_api import router as developer_router
 from forensic import read_events, record_event, verify_chain
 from guard import inspect_tool_call
 from models import AgentRunRequest, ApproveRequest, RedTeamRequest, RunResponse, StopRequest
@@ -59,6 +69,19 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Developer API: keys, check, usage and events. Registered before the
+# one-segment static route below, so /developers is not read as an asset.
+app.include_router(developer_router)
+
+
+@app.get("/developers")
+def serve_developers_page():
+    page = FRONTEND_DIR / "developers.html"
+    if page.exists():
+        return FileResponse(page)
+    raise HTTPException(status_code=404, detail="Developers page not found.")
+
 
 # In-memory resumable run sessions, keyed by run_id.
 RUNS: dict[str, dict[str, Any]] = {}
