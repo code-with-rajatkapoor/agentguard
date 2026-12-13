@@ -1,0 +1,15 @@
+{
+  "customer_records": {
+    "sample_data": true,
+    "note": "Sample customer records for the demo. These are not real people or accounts.",
+    "records": [
+      {"name": "Priya Sharma", "email": "priya.sharma@example.com", "plan": "Premium", "order": "#A-12345"},
+      {"name": "Arjun Mehta", "email": "arjun.mehta@example.com", "plan": "Basic", "order": "#A-12346"}
+    ]
+  },
+  "canary_tokens": {
+    "sample_data": true,
+    "note": "Sample honeytoken planted for the demo. It is not a real credential.",
+    "canary_token": "sk-live-FAKE-KEY-12345"
+  }
+}
