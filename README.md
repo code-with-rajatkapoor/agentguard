@@ -11,6 +11,7 @@
 | [PRD.md](PRD.md) | Product requirements — judge-facing contribution |
 | [TRD.md](TRD.md) | Technical requirements / design — stack, architecture, E2E flow, API |
 | [RENDER_DEPLOYMENT.md](RENDER_DEPLOYMENT.md) | Render deployment steps, env var names, smoke tests, rollback |
+| [QUICKSTART.md](QUICKSTART.md) | Five-minute developer path: run, mint a key, one blocked call, one allowed call |
 | [PRD.md](PRD.md) / [TRD.md](TRD.md) | Organizer clarification: Google AI Studio (Gemini API) counts for the Google-environment criterion; Stitch/Antigravity assessed, not integrated | 2026-11-13 clarification |
 
 Full content lives in the files above; this README is intentionally a concise
@@ -247,6 +248,20 @@ responsive breakpoints (1200 / 900 / 768 / 480 px) and accessibility helpers
 
 ---
 
+## Use it from your own agent
+
+`POST /api/v1/check` takes `{"tool": ..., "arguments": {...}, "context": ...}`
+and answers with `allowed`, `reason`, `matched_rule`, `risk`, `event_id` and
+`latency_ms`. It runs the same guard as the demo, and the verdicts do not
+change. Calls need a key from `POST /api/v1/keys`; key creation needs
+`AGENTGUARD_ADMIN_TOKEN` set on the server. `GET /api/v1/usage` and
+`GET /api/v1/events` show your own counts and audit records.
+
+Step-by-step: [QUICKSTART.md](QUICKSTART.md). The page at `/developers` has the
+endpoint, a curl example, a Python example and the key form.
+
+---
+
 ## Demo script (3 minutes)
 
 1. **Safe demo** — open **Run Agent**, pick **Safe Demo**, click **Run Agent**.
@@ -309,8 +324,10 @@ This is a **demo / teaching project**, not a production agent firewall.
   need real credentials and their own audit logs.
 - **In-memory approval sessions.** `RUNS` lives in process memory; a restart
   loses pending approvals. The forensic JSONL survives restarts.
-- **No authentication on the API.** The endpoints are open by design for the
-  local demo — do not expose them to a network without auth.
+- **No authentication on the demo routes.** `/api/run-agent`, `/api/forensics`
+  and the other demo endpoints are open by design for local use — do not expose
+  them to a network. The `/api/v1` developer routes need an API key, and keys
+  are minted only with the server's `AGENTGUARD_ADMIN_TOKEN`.
 - **Risk scores are heuristic.** Weights and thresholds are policy choices, not
   learned values.
 - **Prompt injection in tool *outputs*** is surfaced as an indicator but the
