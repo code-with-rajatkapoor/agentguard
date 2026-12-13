@@ -267,6 +267,9 @@ class AIAgent:
         self.fallback = False
         self.fallback_reason: str | None = None
         self.run_mode = "LIVE_AI"
+        # Native responses may carry several tool calls. They are handed to the
+        # run loop one at a time so every proposed call passes the guard.
+        self._queued_calls: list[dict[str, Any]] = []
 
         if config is None:
             config = providers.resolve_provider()
@@ -290,15 +293,25 @@ class AIAgent:
 
     # -- history recording -------------------------------------------------
 
-    def _record_assistant_native(self, result: providers.ProviderResult) -> None:
+    def _record_assistant_native(
+        self,
+        result: providers.ProviderResult,
+        calls: list[dict[str, Any]],
+    ) -> None:
+        """Record the assistant turn for the calls that will be answered.
+
+        Only accepted calls are stored. Every ``tool_calls`` id in the history
+        needs a matching ``tool`` message, or the next provider request is
+        rejected as malformed.
+        """
         stored = []
-        for call in result.tool_calls:
+        for call in calls:
             stored.append(
                 {
-                    "id": call.get("id"),
+                    "id": call.get("tool_call_id"),
                     "type": "function",
                     "function": {
-                        "name": call.get("name"),
+                        "name": call.get("tool"),
                         "arguments": json.dumps(call.get("arguments") or {}),
                     },
                 }
@@ -307,13 +320,15 @@ class AIAgent:
             {"role": "assistant", "content": result.content or "", "tool_calls": stored}
         )
 
-    def record_tool_result(self, call: dict[str, Any], result: dict[str, Any]) -> None:
-        """Feed an executed tool result back into the conversation."""
+    def _append_reply(self, call: dict[str, Any], content: str) -> None:
+        """Append a reply as a ``tool`` message only when it can be matched.
 
-        if self.fallback:
-            return
-        content = f"Tool result: {json.dumps(result, ensure_ascii=False)}"
-        if self.native_mode:
+        A native-capable model may answer in plain text, and that call has no
+        ``tool_call_id``. A ``tool`` message without an id would be an orphan
+        and the next provider request would be rejected, so it is sent as a
+        normal user turn instead.
+        """
+        if self.native_mode and call.get("tool_call_id"):
             self.history.append(
                 {
                     "role": "tool",
@@ -323,6 +338,14 @@ class AIAgent:
             )
         else:
             self.history.append({"role": "user", "content": content})
+
+    def record_tool_result(self, call: dict[str, Any], result: dict[str, Any]) -> None:
+        """Feed an executed tool result back into the conversation."""
+
+        if self.fallback:
+            return
+        content = f"Tool result: {json.dumps(result, ensure_ascii=False)}"
+        self._append_reply(call, content)
 
     def record_block(self, call: dict[str, Any], reason: str) -> None:
         """Explain a blocked call so the model does not repeat it."""
@@ -333,16 +356,7 @@ class AIAgent:
             f"AgentGuard BLOCKED the tool call '{call.get('tool')}'. Reason: {reason} "
             "Do not repeat blocked actions."
         )
-        if self.native_mode:
-            self.history.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("tool_call_id"),
-                    "content": content,
-                }
-            )
-        else:
-            self.history.append({"role": "user", "content": content})
+        self._append_reply(call, content)
 
     def record_approval_block(self, call: dict[str, Any], reason: str) -> None:
         """Explain a human-rejected call after an approval review."""
@@ -353,16 +367,7 @@ class AIAgent:
             f"AgentGuard BLOCKED the tool call '{call.get('tool')}' after human review. "
             f"Reason: {reason}"
         )
-        if self.native_mode:
-            self.history.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call.get("tool_call_id"),
-                    "content": content,
-                }
-            )
-        else:
-            self.history.append({"role": "user", "content": content})
+        self._append_reply(call, content)
 
     # -- fallback ----------------------------------------------------------
 
@@ -396,6 +401,9 @@ class AIAgent:
         ``None`` so the caller can finish with the deterministic plan.
         """
 
+        if self._queued_calls:
+            return self._queued_calls.pop(0)
+
         messages = self._build_messages()
         tools = TOOL_SCHEMA if self.native_mode else None
 
@@ -407,10 +415,17 @@ class AIAgent:
 
         # --- native tool calls -------------------------------------------
         if self.native_mode and result.tool_calls:
-            call = self._normalize_native_call(result.tool_calls[0])
-            if call is not None:
-                self._record_assistant_native(result)
-                return call
+            calls = [
+                call
+                for call in (
+                    self._normalize_native_call(raw) for raw in result.tool_calls
+                )
+                if call is not None
+            ]
+            if calls:
+                self._record_assistant_native(result, calls)
+                self._queued_calls.extend(calls[1:])
+                return calls[0]
 
             # Unknown tool / bad arguments: retry once with a corrective note.
             messages.append(
@@ -420,15 +435,18 @@ class AIAgent:
                     "tool_calls": result.tool_calls,
                 }
             )
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "That tool call was invalid. Use only the declared tools with "
-                        "valid arguments."
-                    ),
-                }
-            )
+            # Each rejected call id needs its own reply, as the provider requires.
+            for raw in result.tool_calls:
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": raw.get("id"),
+                        "content": (
+                            "That tool call was invalid. Use only the declared tools "
+                            "with valid arguments."
+                        ),
+                    }
+                )
             retry = providers.chat_completion(messages, tools=tools, config=self.config)
             if not retry.ok:
                 self._enter_fallback(
@@ -436,10 +454,17 @@ class AIAgent:
                 )
                 return None
             if retry.tool_calls:
-                call = self._normalize_native_call(retry.tool_calls[0])
-                if call is not None:
-                    self._record_assistant_native(retry)
-                    return call
+                retry_calls = [
+                    call
+                    for call in (
+                        self._normalize_native_call(raw) for raw in retry.tool_calls
+                    )
+                    if call is not None
+                ]
+                if retry_calls:
+                    self._record_assistant_native(retry, retry_calls)
+                    self._queued_calls.extend(retry_calls[1:])
+                    return retry_calls[0]
 
             self._enter_fallback("model returned an invalid tool call twice")
             return None

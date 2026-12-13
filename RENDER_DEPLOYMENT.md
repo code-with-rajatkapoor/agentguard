@@ -100,11 +100,12 @@ curl -s http://<RENDER-URL>/api/verify | python3 -m json.tool
 | Data | Directory | Survives restart? |
 |---|---|---|
 | Forensic log (system of record) | `logs/forensics.jsonl` | Only if a storage volume is attached |
-| Demo data | `data/documents.json`, `data/emails.json` | Only if a storage volume is attached |
+| Demo data | `data/documents.json`, `data/emails.json` | Yes — sample data committed with the repo |
 | In-memory sessions (`RUNS`) | app memory | No — restart always loses pending approvals |
 
 > If persistent storage is required, attach a Render **disk** and set `LOG_DIR` to the
-> mount point. The demo's local default is git-ignored, so no secrets are exposed.
+> mount point. The forensic log's local default is git-ignored, and the committed demo
+> data is labelled sample data, so no secrets are exposed.
 
 ---
 

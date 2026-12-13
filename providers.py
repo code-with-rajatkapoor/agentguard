@@ -92,7 +92,11 @@ def _cache_key(
     tools: list[dict[str, Any]] | None,
     max_tokens: int,
     temperature: float,
+    provider: str = "",
+    base_url: str = "",
 ) -> str:
+    # The provider and endpoint are part of the key: two providers can serve the
+    # same model id, and one must never answer for the other.
     blob = json.dumps(
         {
             "model": model,
@@ -100,6 +104,8 @@ def _cache_key(
             "tools": tools,
             "max_tokens": max_tokens,
             "temperature": temperature,
+            "provider": provider,
+            "base_url": base_url,
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -348,6 +354,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _positive_int(value: int, default: int) -> int:
+    """Return ``value`` when it is usable, else ``default``.
+
+    ``requests`` rejects a timeout of zero or less with ``ValueError``, which
+    is not a provider failure and must never escape as an unhandled error.
+    """
+    return value if value > 0 else default
+
+
 def resolve_provider(provider: str | None = None, model: str | None = None) -> ProviderConfig:
     """Resolve and validate the selected provider.
 
@@ -404,7 +419,7 @@ def resolve_provider(provider: str | None = None, model: str | None = None) -> P
         extra_headers=dict(spec.extra_headers),
         supports_native_tools=spec.supports_native_tools,
         token_param=spec.token_param,
-        timeout=_env_int("AI_TIMEOUT", 20),
+        timeout=_positive_int(_env_int("AI_TIMEOUT", 20), 20),
         max_retries=_env_int("AI_MAX_RETRIES", 1),
         max_tokens=_env_int("AI_MAX_TOKENS", 256),
     )
@@ -548,6 +563,7 @@ def chat_completion(
     max_tokens: int | None = None,
     timeout: int | None = None,
     max_retries: int | None = None,
+    use_cache: bool = True,
 ) -> ProviderResult:
     """Call the configured provider and return a normalised result.
 
@@ -566,13 +582,26 @@ def chat_completion(
         max_tokens = config.max_tokens
 
     attempt_limit = config.max_retries if max_retries is None else max_retries
-    request_timeout = config.timeout if timeout is None else timeout
+    request_timeout = _positive_int(config.timeout if timeout is None else timeout, 20)
     url = config.base_url
     headers = _headers(config)
     payload = _payload(config, messages, tools, max_tokens)
 
-    cache_enabled = _clean(os.getenv("AI_CACHE", "1")) not in ("0", "false", "no", "off")
-    cache_key = _cache_key(config.model, messages, tools, max_tokens, payload["temperature"])
+    cache_enabled = use_cache and _clean(os.getenv("AI_CACHE", "1")) not in (
+        "0",
+        "false",
+        "no",
+        "off",
+    )
+    cache_key = _cache_key(
+        config.model,
+        messages,
+        tools,
+        max_tokens,
+        payload["temperature"],
+        config.provider,
+        config.base_url,
+    )
     if cache_enabled:
         cached = _cache_get(cache_key)
         if cached is not None:
@@ -716,12 +745,15 @@ def verify_provider(
             "error": str(exc),
         }
 
+    # A probe must reach the provider: a cached answer would report a revoked
+    # or replaced credential as still working.
     result = chat_completion(
         [{"role": "user", "content": "ping"}],
         config=config,
         max_tokens=8,
         timeout=timeout,
         max_retries=0,
+        use_cache=False,
     )
 
     if not result.ok:
